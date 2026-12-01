@@ -280,6 +280,11 @@ export interface BillingRepository {
   upsertInvoiceHeader(row: Row): Promise<string>
   replaceLineItems(invoiceId: string, rows: Row[]): Promise<void>
   replacePayments(invoiceId: string, rows: Row[]): Promise<void>
+  /**
+   * IANA business timezone of the org (null when not configured — callers fall
+   * back to DEFAULT_TIME_ZONE). Optional so lightweight test doubles stay valid.
+   */
+  getAgencyTimezone?(organizationId: string): Promise<string | null>
   // CRUD (new invoices):
   nextInvoiceNumber(fiscalYear: number): Promise<number>
   createInvoiceHeader(row: Row): Promise<string>
@@ -618,6 +623,21 @@ export class InsforgeBillingRepo implements BillingRepository {
       paid_usd: totals.paidUsd,
       updated_at: new Date().toISOString(),
     })
+  }
+
+  async getAgencyTimezone(organizationId: string): Promise<string | null> {
+    // Agencies are the tenant table; the Worker's admin key reads it directly.
+    // Never block invoicing on this lookup: if the column is not deployed yet or
+    // the read fails, the caller falls back to DEFAULT_TIME_ZONE.
+    try {
+      const rows = await this.get<{ timezone: string | null }>(
+        'agencies',
+        `slug=eq.${encodeURIComponent(organizationId)}&select=timezone&limit=1`,
+      )
+      return rows[0]?.timezone ?? null
+    } catch {
+      return null
+    }
   }
 
   async nextInvoiceNumber(fiscalYear: number, organizationId?: string): Promise<number> {

@@ -68,6 +68,35 @@ el panel: la factura muestra el banner ámbar con el detalle por paquete.
 Nota: los vínculos liberados por VOID **no** cuentan como facturado — el chequeo excluye
 las facturas VOID a propósito.
 
+## Fechas de emisión (zona horaria de la agencia)
+
+`invoices.issue_date` es una **fecha calendario de la agencia**, no un día UTC. El Worker
+corre en UTC, así que derivar el día con `new Date().toISOString()` devolvía el día
+siguiente después de las 18:00 en Nicaragua (UTC−6): las facturas de la tarde del 30-nov
+quedaban fechadas 1-dec y caían en el cierre del mes equivocado. El default ahora se
+resuelve con `todayInTimeZone()` sobre `agencies.timezone` (IANA; default
+`America/Managua`); una fecha explícita del panel sigue ganando.
+
+Verificación (read-only) — facturas de panel fechadas un día después de su creación local:
+
+```sql
+select i.organization_id, i.invoice_number, i.issue_date,
+       (i.created_at at time zone a.timezone)::date as created_local
+from invoices i
+join agencies a on a.slug = i.organization_id
+where i.source is null
+  and i.issue_date = ((i.created_at at time zone a.timezone)::date + 1)
+order by i.created_at desc;
+```
+
+Esperado: **0 filas** después de la migración de reparación
+`20261130231500_repair-invoice-issue-dates.sql`. Quedan dos excepciones deliberadas:
+
+- `suite` #1 — creada 21:17 local del 16-nov, encaja en la firma, pero se excluyó hasta
+  confirmar que su fecha 17-nov no se eligió a mano durante el piloto.
+- `suite` #10 — creada 13:18 local con fecha del día siguiente; eso no es este bug y la
+  consulta de arriba la va a seguir mostrando.
+
 ## Presupuesto de subrequests
 
 El bulk de facturación hace ≈ **14 fetches constantes** por invocación, independiente

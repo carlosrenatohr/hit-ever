@@ -318,6 +318,13 @@ const OTHER_LINE_SCHEMA = z.object({
   amount: z.number().positive(),
 })
 
+/** Issue dates are business calendar days (YYYY-MM-DD), never free-form strings.
+ *  The default is derived server-side in the agency's timezone; an explicit value
+ *  (the panel's date picker) wins. */
+const ISSUE_DATE_SCHEMA = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'issueDate must be a YYYY-MM-DD calendar date')
+
 /** PATCH /api/billing/invoices/:id — edit an open DRAFT invoice (lines, observations, issueDate). */
 billing.patch(
   '/invoices/:id',
@@ -325,7 +332,7 @@ billing.patch(
   zValidator(
     'json',
     z.object({
-      issueDate: z.string().nullish(),
+      issueDate: ISSUE_DATE_SCHEMA.nullish(),
       observations: z.string().max(1000).nullish(),
       lines: z.array(LINE_SCHEMA).min(1).optional(),
       otherLines: z.array(OTHER_LINE_SCHEMA).max(20).optional(),
@@ -356,7 +363,7 @@ billing.post(
       // Optional explicit client: the panel sends the package's assigned client
       // so the invoice prices with that client's default rate.
       clientId: z.string().uuid().nullish(),
-      issueDate: z.string().optional(),
+      issueDate: ISSUE_DATE_SCHEMA.optional(),
       address: z.string().nullish(),
       specialPrice: z.boolean().optional(),
       observations: z.string().nullish(),
@@ -617,7 +624,7 @@ billing.post(
     z.object({
       packageIds: z.array(z.string().min(1)).min(1).max(100),
       observations: z.string().max(500).nullish(),
-      issueDate: z.string().nullish(),
+      issueDate: ISSUE_DATE_SCHEMA.nullish(),
     }),
     (r, c) => {
       if (!r.success) return Res.err(c, 'INVALID_BODY', 'At least one package is required.', 422)
