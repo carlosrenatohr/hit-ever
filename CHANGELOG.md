@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   real: las de la tarde del 30-nov aparecían como 1-dec). Ahora el día se resuelve en
   la zona IANA de la agencia (`agencies.timezone`, por defecto `America/Managua`); una
   fecha explícita del panel sigue ganando y el endpoint valida `YYYY-MM-DD`.
+- **Reparación de fechas históricas**: la migración de reparación devuelve al día local
+  las facturas de panel creadas después de las 18:00 (misma firma verificada en prod);
+  no toca número ni año fiscal. Suite #1 queda excluida hasta confirmar si su fecha fue
+  elegida a mano.
 - **Editar o cerrar facturas con «otros cargos» (500)**: PostgREST rechaza un POST
   masivo cuyos objetos no tienen exactamente las mismas columnas
   (`400 PGRST102 "All object keys must match"`). Las líneas de flete y las de «otro
