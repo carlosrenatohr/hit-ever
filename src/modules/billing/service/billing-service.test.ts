@@ -681,6 +681,7 @@ function bulkRepo(pkgs: Array<{ id: string; almacen_id: string; effective_status
     getClientLifecycle: async () => true,
     getClientForBilling: async (id: string) => ({ id, name: 'Ana', active: true, default_rate_card_id: null, default_rate_id: defaultRateTableId }),
     listClientsForBilling: async () => [{ id: 'c1', name: 'Ana', active: true, default_rate_card_id: null, default_rate_id: defaultRateTableId }],
+    getAgencyTimezone: async () => 'America/Managua',
     getOrgRateCards: async () => [],
       getOrgRates: async () => [
         { id: 't1', name: 'Estándar', freightType: 'AIR', rows: [{ tier: 'REGULAR', price: 7, cost: 4.5, priceModel: 'weight' }] },
@@ -867,6 +868,31 @@ describe('createBulkInvoice', () => {
     expect(linkPackages).toHaveBeenCalledTimes(1)
     expect((linkPackages.mock.calls[0][1] as unknown[]).length).toBe(2)
     expect(insertPackageEvents).toHaveBeenCalledTimes(1)
+  })
+
+  it('defaults the issue date to the agency calendar day, not the UTC day', async () => {
+    // 30-nov 18:30 in Managua is already 1-dec in UTC: the invoice belongs to 30.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-01T00:30:00Z'))
+      const { repo, createInvoiceHeader } = bulkRepo([enDestino('p1')])
+      await new BillingService(repo).createBulkInvoice({ packageIds: ['p1'] }, 'admin@hit.com', 'original-express')
+      const header = createInvoiceHeader.mock.calls[0][0] as Record<string, unknown>
+      expect(header.issue_date).toBe('2026-11-30')
+      expect(header.fiscal_year).toBe(2026)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps an explicit issue date instead of the agency default', async () => {
+    const { repo, createInvoiceHeader } = bulkRepo([enDestino('p1')])
+    await new BillingService(repo).createBulkInvoice(
+      { packageIds: ['p1'], issueDate: '2026-11-28' },
+      'admin@hit.com',
+      'original-express',
+    )
+    expect((createInvoiceHeader.mock.calls[0][0] as Record<string, unknown>).issue_date).toBe('2026-11-28')
   })
 })
 

@@ -12,6 +12,7 @@ import type { Currency, FreightType, InvoiceStatus, PaymentBank, PaymentMethod, 
 import { SERVICE_TYPE_TO_FREIGHT } from '../domain/enums.js'
 import { cleanClientDisplay, clientMatchKey, normalizeClientName } from '../ingest/normalize/client.js'
 import { BillingError } from '../domain/errors.js'
+import { resolveIssueDate } from '../../../lib/date.js'
 import type { BillingRepository, ExceptionsPayload, InvoiceBundle, PackageInvoiceLink } from '../repo/billing-repo.js'
 
 const EPS = 0.01
@@ -748,7 +749,9 @@ export class BillingService {
 
   async createInvoice(input: CreateInvoiceInput, actor: string, organizationId: string = 'hit'): Promise<InvoiceView> {
     if (!input.lines?.length) throw new Error('La factura necesita al menos una línea.')
-    const issueDate = input.issueDate ?? new Date().toISOString().slice(0, 10)
+    // Business calendar day of the agency, never the Worker's UTC day: after
+    // 18:00 in UTC−6, UTC "today" is already tomorrow.
+    const issueDate = resolveIssueDate(input.issueDate, await this.repo.getAgencyTimezone?.(organizationId))
     const fiscalYear = new Date(issueDate).getUTCFullYear()
 
     // Resolve the client first: its identity and default rate drive pricing
@@ -1886,7 +1889,9 @@ export class BillingService {
     // Re-validate + price via the preview path (single source of truth).
     const preview = await this.previewBulkPackages(input.packageIds, organizationId)
 
-    const issueDate = input.issueDate ?? new Date().toISOString().slice(0, 10)
+    // Business calendar day of the agency, never the Worker's UTC day: after
+    // 18:00 in UTC−6, UTC "today" is already tomorrow.
+    const issueDate = resolveIssueDate(input.issueDate, await this.repo.getAgencyTimezone?.(organizationId))
     const fiscalYear = new Date(issueDate).getUTCFullYear()
     // Reuse the client the preview resolved (assigned client_id when present):
     // upserting by referencia_name here filed the header under a duplicate

@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Fecha de emisión en la zona horaria de la agencia**: el `issueDate` por defecto
+  se derivaba con `new Date().toISOString()`, que en el Worker (UTC) devuelve el día
+  siguiente después de las 18:00 en Nicaragua (UTC−6). Las facturas creadas de noche
+  quedaban fechadas al día siguiente y caían en el cierre del mes equivocado (caso
+  real: las de la tarde del 30-nov aparecían como 1-dec). Ahora el día se resuelve en
+  la zona IANA de la agencia (`agencies.timezone`, por defecto `America/Managua`); una
+  fecha explícita del panel sigue ganando y el endpoint valida `YYYY-MM-DD`.
 - **Editar o cerrar facturas con «otros cargos» (500)**: PostgREST rechaza un POST
   masivo cuyos objetos no tienen exactamente las mismas columnas
   (`400 PGRST102 "All object keys must match"`). Las líneas de flete y las de «otro
