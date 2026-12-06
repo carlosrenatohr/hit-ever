@@ -13,6 +13,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { Res } from '../../../lib/response.js'
 import { FREIGHT_TYPES } from '../../billing/domain/enums.js'
+import { resolveBackend } from '../../../lib/backend.js'
 import { configAuth, type ConfigEnv } from '../middleware/auth.js'
 import { getConfigRepo } from '../repo/config-repo.js'
 import { ConfigService } from '../service/config-service.js'
@@ -352,7 +353,7 @@ config.delete(
 /**
  * PATCH /api/config/branding/:slug — update an agency's logo.
  * config:write. The client only sends the storage object key; the public URL is
- * derived server-side from INSFORGE_API_URL so branding can never point at an
+ * derived server-side from the configured backend URL so branding can never point at an
  * arbitrary host. Tenant check in the service: only admin may touch another
  * agency (billing/staff are pinned to their own).
  */
@@ -377,12 +378,14 @@ config.patch(
     const svc = new ConfigService(getConfigRepo(c.env))
     try {
       const session = c.get('configSession')
+      const backend = resolveBackend(c.env)
+      if (!backend) return Res.err(c, 'DB_UNCONFIGURED', 'The database backend is not configured.', 503)
       const patch = await svc.updateBranding(
         session,
         c.req.param('slug'),
         c.req.valid('json').logoKey,
         c.get('requestId'),
-        c.env.INSFORGE_API_URL,
+        backend,
       )
       return Res.ok(c, patch)
     } catch (e) {

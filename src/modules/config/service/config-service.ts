@@ -7,6 +7,7 @@
 // a request_id propagated from the route.
 
 import type { FreightType } from '../../billing/domain/enums.js'
+import { storageObjectUrl, type BackendConfig } from '../../../lib/backend.js'
 import type { ConfigSession } from '../middleware/auth.js'
 import type { AgencyInfo, AgencyInfoPatch, AuditFilter, ChargeConcept, PaymentCatalogItem, RateCard, RateCardEntryInput, RateTable, RateRow } from '../domain/types.js'
 import type { ConfigRepository } from '../repo/config-repo.js'
@@ -460,7 +461,7 @@ export class ConfigService {
 
   /**
    * Update an agency's logo. The client sends only the storage object key; the
-   * public URL is derived server-side from the InsForge base URL so branding
+   * public URL is derived server-side from the configured backend so branding
    * can never point at an arbitrary host. Tenant-scoped: only admin may touch
    * another agency; billing/staff are pinned to their own. 404 if the agency
    * (or the key's bucket prefix) does not exist.
@@ -470,7 +471,7 @@ export class ConfigService {
     slug: string,
     logoKey: string | null,
     requestId: string,
-    insforgeBaseUrl: string,
+    backend: BackendConfig,
   ) {
     if (session.role !== 'admin' && slug !== session.agency) {
       throw new Error('not authorized for this organization')
@@ -479,7 +480,7 @@ export class ConfigService {
     if (!agencies.some((a) => a.slug === slug)) {
       throw new Error('agency not found')
     }
-    const logoUrl = logoKey === null ? null : `${insforgeBaseUrl}/api/storage/buckets/branding/objects/${logoKey}`
+    const logoUrl = logoKey === null ? null : storageObjectUrl(backend.kind, backend.url, logoKey)
     await this.repo.updateAgency(slug, { logo_url: logoUrl, logo_key: logoKey })
     await this.audit({
       organizationId: slug,

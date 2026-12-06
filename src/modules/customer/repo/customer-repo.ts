@@ -1,4 +1,5 @@
 import type { CloudflareBindings } from '../../../types/index.js'
+import { recordsBase, restHeaders, resolveBackend, type BackendKind } from '../../../lib/backend.js'
 import { foldAccents } from '../../../lib/text.js'
 import type { BillingClient } from '../../billing/domain/types.js'
 import type { AuditFilter, AuditLogEntry } from '../../config/domain/types.js'
@@ -168,9 +169,9 @@ export class InsforgeCustomerRepo implements CustomerRepository {
   private readonly base: string
   private readonly headers: Record<string, string>
 
-  constructor(apiUrl: string, apiKey: string) {
-    this.base = `${apiUrl.replace(/\/$/, '')}/api/database/records`
-    this.headers = { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }
+  constructor(apiUrl: string, apiKey: string, kind: BackendKind = 'insforge') {
+    this.base = recordsBase(kind, apiUrl.replace(/\/+$/, ''))
+    this.headers = restHeaders(kind, apiKey)
   }
 
   private async fetchRows<T>(query: string): Promise<T[]> {
@@ -519,10 +520,11 @@ export class InsforgeCustomerRepo implements CustomerRepository {
 }
 
 export function getCustomerRepo(env: CloudflareBindings): CustomerRepository {
-  if (!env.INSFORGE_API_URL || !env.INSFORGE_API_KEY) {
-    throw new Error('Customer module requires INSFORGE_API_URL and INSFORGE_API_KEY.')
+  const backend = resolveBackend(env)
+  if (!backend) {
+    throw new Error('Customer module requires a DB backend (DB_API_URL or INSFORGE_API_URL).')
   }
-  return new InsforgeCustomerRepo(env.INSFORGE_API_URL, env.INSFORGE_API_KEY)
+  return new InsforgeCustomerRepo(backend.url, backend.key, backend.kind)
 }
 
 export type CustomerRepositoryInput = CreateCustomerInput | UpdateCustomerInput

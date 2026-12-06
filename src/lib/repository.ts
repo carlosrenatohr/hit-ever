@@ -1,4 +1,5 @@
 import { InsforgeClient } from './insforge.js'
+import { resolveBackend } from './backend.js'
 import type { CloudflareBindings } from '../types/index.js'
 import type { EventRecord, PackageRecord, Provider, ShipmentStatus } from '../types/tracking.js'
 
@@ -35,13 +36,14 @@ export interface TrackingRepository {
 }
 
 // ─── Factory ──────────────────────────────────────────────────────────────────
-// Picks the adapter from env. With no Insforge credentials it falls back to the in-memory
+// Picks the adapter from env. With no backend credentials it falls back to the in-memory
 // demo repository, so `wrangler dev` serves /track from seeded data with zero external setup.
 export function getRepository(env: CloudflareBindings): TrackingRepository {
-  if (env.INSFORGE_API_URL && env.INSFORGE_API_KEY) {
-    return new InsforgeClient(env.INSFORGE_API_URL, env.INSFORGE_API_KEY)
+  const backend = resolveBackend(env)
+  if (backend) {
+    return new InsforgeClient(backend.url, backend.key, backend.kind)
   }
-  console.warn('[repository] INSFORGE_API_URL not set — using in-memory demo repository')
+  console.warn('[repository] no DB backend configured (DB_API_URL or INSFORGE_API_URL) — using in-memory demo repository')
   return new MemoryRepository()
 }
 

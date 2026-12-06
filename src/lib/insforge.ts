@@ -1,15 +1,16 @@
 import type { EventRecord, PackageRecord, Provider, ServiceType, ShipmentStatus } from '../types/tracking.js'
 import type { TrackingRepository } from './repository.js'
+import { recordsBase, restHeaders, type BackendKind } from './backend.js'
 
 // ============================================================================
-// Insforge client (Postgres + PostgREST-style REST) — via fetch, Workers-friendly.
+// PostgREST data client (InsForge or Supabase) — via fetch, Workers-friendly.
 // ============================================================================
-// Endpoints: GET/POST/PATCH /api/records/{table}. INSERT: the body MUST be an array.
-// Auth: backend API key in `Authorization: Bearer`. The API key lives ONLY in the Worker
-// (Cloudflare Secret), never in the client. PostgREST-style filters: ?col=eq.value
+// Endpoints: GET/POST/PATCH {base}/{table}. INSERT: the body MUST be an array.
+// Auth: backend key in `Authorization: Bearer` (+ `apikey` on Supabase).
+// Filters are the same PostgREST syntax on both backends: ?col=eq.value
 //
-// NOTE: confirm the API host and the exact API key format in the Insforge dashboard
-// (Settings → API). INSFORGE_API_URL = base without trailing slash (e.g. https://<proj>.insforge.dev).
+// NOTE: the class keeps its historical name (it is used across the Worker); the
+// backend is selected by src/lib/backend.ts (DB_* → Supabase, INSFORGE_* → legacy).
 
 interface DbPackageRow {
   id: string
@@ -112,12 +113,9 @@ export class InsforgeClient implements TrackingRepository {
   private base: string
   private headers: Record<string, string>
 
-  constructor(apiUrl: string, apiKey: string) {
-    this.base = `${apiUrl.replace(/\/$/, '')}/api/database/records`
-    this.headers = {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    }
+  constructor(apiUrl: string, apiKey: string, kind: BackendKind = 'insforge') {
+    this.base = recordsBase(kind, apiUrl.replace(/\/+$/, ''))
+    this.headers = restHeaders(kind, apiKey)
   }
 
   private async get<T>(table: string, query: string): Promise<T[]> {
