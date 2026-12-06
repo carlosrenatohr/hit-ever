@@ -21,6 +21,10 @@ export interface CloudflareBindings {
     INSFORGE_API_URL: string       // base without trailing slash, e.g. https://<proj>.insforge.dev
     INSFORGE_API_KEY: string       // backend API key — only in the Worker, NEVER in the client
 
+    // Cut-over maintenance switch: "true" → 503 everywhere except /admin/health
+    // and the cron no-ops. See src/index.ts.
+    MAINTENANCE_MODE?: string
+
     // Auth for internal endpoints (admin / email hook)
     ADMIN_SECRET: string
 

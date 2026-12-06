@@ -19,7 +19,9 @@
   // Secrets are stored via: wrangler secret put <KEY>
   // Never put credentials here.
   "vars": {
-    "EVEREST_BASE_URL": "https://everest.cargotrack.net"
+    "EVEREST_BASE_URL": "https://everest.cargotrack.net",
+    // Cut-over switch: "true" → API 503 (health excepted) + cron no-op.
+    "MAINTENANCE_MODE": "false"
   },
   // ─── Cron: routine ingestion every 2h (recent window) + open-package refresh every 6h. ──
   // Staggered per provider AND per job type: each tick does ONE thing so a single invocation
