@@ -21,7 +21,7 @@
   "vars": {
     "EVEREST_BASE_URL": "https://everest.cargotrack.net",
     // Cut-over switch: "true" → API 503 (health excepted) + cron no-op.
-    "MAINTENANCE_MODE": "false",
+    "MAINTENANCE_MODE": "true",
     // Data plane: with DB_API_URL + the DB_API_KEY secret set, the Worker uses
     // Supabase; without the secret it falls back to INSFORGE_* (rollback).
     // DB_API_URL is public; the key is a secret set in the dashboard.
