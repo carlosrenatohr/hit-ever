@@ -1,0 +1,38 @@
+name: Keepalive
+
+# Supabase Free pauses a project after a week without activity. The Worker cron
+# writes every 2 h, but if the cron ever breaks silently the project could pause.
+# This ping reads the database through /admin/health every 6 h and fails loudly
+# (GitHub notification) if the endpoint stops answering.
+#
+# stale_after=9999 makes the check about reachability, not ingestion freshness:
+# a stale provider must not turn the keepalive red.
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping the Worker (reads the database)
+        run: |
+          set -euo pipefail
+          URL="https://hit-ever-scraper.nativerse.workers.dev/admin/health"
+          for i in $(seq 1 3); do
+            body=$(curl -s --max-time 20 "$URL" || true)
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$URL" || echo 000)
+            echo "attempt $i: $code"
+            # 200 = healthy. 503 STALE_INGESTION = the DB answered, a provider is stale
+            # (that is freshness, not reachability). Anything else means the DB is down.
+            [ "$code" = "200" ] && exit 0
+            if [ "$code" = "503" ] && grep -q '"code":"STALE_INGESTION"' <<<"$body"; then
+              echo "database reachable (provider stale)"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "Worker/DB did not answer" >&2
+          exit 1

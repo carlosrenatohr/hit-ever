@@ -1,0 +1,48 @@
+name: Supabase backup
+
+# Nightly logical backup of the production Supabase project.
+# Free plan has no automatic backups; this dumps public + auth and stores the
+# archive in R2 (bucket orbit-backups, private, 35-day retention via lifecycle).
+#
+# Required repo secrets:
+#   SUPABASE_DB_URL        Session Pooler URL with the database password
+#   R2_ACCESS_KEY_ID       R2 API token (Object Read & Write on orbit-backups)
+#   R2_SECRET_ACCESS_KEY
+#   R2_ACCOUNT_ID
+#
+# Restore is documented in docs/plans/supabase-cutover-runbook-2026-12.md.
+
+on:
+  schedule:
+    # 03:17 UTC = 21:17 Managua, after the operating day closes.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dump public + auth with the PG17 client
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          NAME="orbit-$(date -u +%Y-%m-%dT%H%M).dump"
+          docker run --rm -e DB_URL -v "$PWD":/out -w /out postgres:17 \
+            sh -c "pg_dump \"\$DB_URL\" --format=custom --no-owner --no-privileges \
+                   --schema=public --schema=auth -f $NAME"
+          ls -lh "$NAME"
+
+      - name: Upload to R2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          for f in orbit-*.dump; do
+            aws s3 cp "$f" "s3://orbit-backups/db/$(basename "$f")" \
+              --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" \
+              --region auto --only-show-errors
+            echo "uploaded $(basename "$f")"
+          done
