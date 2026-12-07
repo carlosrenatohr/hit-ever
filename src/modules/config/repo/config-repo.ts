@@ -8,6 +8,7 @@
 // request_id propagated from the request for observability correlation.
 
 import type { CloudflareBindings } from '../../../types/index.js'
+import { recordsBase, restHeaders, resolveBackend, type BackendKind } from '../../../lib/backend.js'
 import type { FreightType } from '../../billing/domain/enums.js'
 import type { ActorType, Agency, AgencyInfo, AuditFilter, AuditLogEntry, ChargeConcept, CurrencyCode, PaymentCatalogItem, RateCard, RateCardEntryInput, RateCardStructure, RateCardVersion, RateTable, RateRow } from '../domain/types.js'
 
@@ -148,9 +149,9 @@ export class InsforgeConfigRepo implements ConfigRepository {
   private base: string
   private headers: Record<string, string>
 
-  constructor(apiUrl: string, apiKey: string) {
-    this.base = `${apiUrl.replace(/\/$/, '')}/api/database/records`
-    this.headers = { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }
+  constructor(apiUrl: string, apiKey: string, kind: BackendKind = 'insforge') {
+    this.base = recordsBase(kind, apiUrl.replace(/\/+$/, ''))
+    this.headers = restHeaders(kind, apiKey)
   }
 
   private async get<T>(table: string, query = ''): Promise<T[]> {
@@ -608,8 +609,9 @@ function toAgencyInfo(r: AgencyInfoRow): AgencyInfo {
 
 // ─── Factory ──────────────────────────────────────────────────────────────────
 export function getConfigRepo(env: CloudflareBindings): ConfigRepository {
-  if (!env.INSFORGE_API_URL || !env.INSFORGE_API_KEY) {
-    throw new Error('Config requires INSFORGE_API_URL and INSFORGE_API_KEY.')
+  const backend = resolveBackend(env)
+  if (!backend) {
+    throw new Error('Config requires a DB backend (DB_API_URL or INSFORGE_API_URL).')
   }
-  return new InsforgeConfigRepo(env.INSFORGE_API_URL, env.INSFORGE_API_KEY)
+  return new InsforgeConfigRepo(backend.url, backend.key, backend.kind)
 }

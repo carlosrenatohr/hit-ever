@@ -11,6 +11,7 @@
 import type { Context, MiddlewareHandler } from 'hono'
 import { Res } from '../../../lib/response.js'
 import type { CloudflareBindings } from '../../../types/index.js'
+import { recordsBase, restHeaders, resolveBackend, verifySessionToken } from '../../../lib/backend.js'
 
 export type ConfigRole = 'admin' | 'billing' | 'staff' | 'viewer'
 export type ConfigPermission = 'config:read' | 'config:write' | 'rates:read' | 'rates:write' | 'audit:read'
@@ -58,38 +59,22 @@ function bearer(c: Context): string | null {
  * Never throws for auth failures — returns a typed result instead.
  */
 export async function resolveConfigSession(env: CloudflareBindings, token: string): Promise<SessionResult> {
-  if (!env.INSFORGE_API_URL || !env.INSFORGE_API_KEY) {
-    return { ok: false, code: 'CONFIG_UNCONFIGURED', message: 'InsForge is not configured.', status: 503 }
+  const backend = resolveBackend(env)
+  if (!backend) {
+    return { ok: false, code: 'CONFIG_UNCONFIGURED', message: 'The database backend is not configured.', status: 503 }
   }
-  const apiUrl = env.INSFORGE_API_URL.replace(/\/$/, '')
 
-  // 1. Delegate token verification to InsForge.
-  let whoRes: Response
-  try {
-    whoRes = await fetch(`${apiUrl}/api/auth/sessions/current`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-  } catch {
-    return { ok: false, code: 'AUTH_UPSTREAM', message: 'Could not reach the auth service.', status: 503 }
-  }
-  if (whoRes.status === 401 || whoRes.status === 403) {
-    return { ok: false, code: 'UNAUTHORIZED', message: 'Invalid or expired session.', status: 401 }
-  }
-  if (!whoRes.ok) {
-    return { ok: false, code: 'AUTH_UPSTREAM', message: `Auth service returned ${whoRes.status}.`, status: 503 }
-  }
-  const whoBody = (await whoRes.json().catch(() => null)) as { user?: { id?: string; email?: string }; data?: { user?: { id?: string; email?: string } } } | null
-  const user = whoBody?.user ?? whoBody?.data?.user
-  if (!user?.id) {
-    return { ok: false, code: 'UNAUTHORIZED', message: 'Session has no user.', status: 401 }
-  }
+  // 1. Delegate token verification to the backend's auth service.
+  const verified = await verifySessionToken(backend, token)
+  if (!verified.ok) return verified
+  const user = verified.user
 
   // 2. Resolve role + agency from app_users using the admin key (RLS bypass).
   let rowsRes: Response
   try {
     rowsRes = await fetch(
-      `${apiUrl}/api/database/records/app_users?id=eq.${encodeURIComponent(user.id)}&select=role,active,name,email,agency&limit=1`,
-      { headers: { Authorization: `Bearer ${env.INSFORGE_API_KEY}`, 'Content-Type': 'application/json' } },
+      `${recordsBase(backend.kind, backend.url)}/app_users?id=eq.${encodeURIComponent(user.id)}&select=role,active,name,email,agency&limit=1`,
+      { headers: restHeaders(backend.kind, backend.key) },
     )
   } catch {
     return { ok: false, code: 'AUTH_UPSTREAM', message: 'Could not reach the database.', status: 503 }

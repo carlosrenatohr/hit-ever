@@ -17,9 +17,17 @@ export interface CloudflareBindings {
     // OpenAI (future: AI parsing)
     OPENAI_API_KEY: string
 
-    // Insforge (own DB: control + cache + history + tags)
-    INSFORGE_API_URL: string       // base without trailing slash, e.g. https://<proj>.insforge.dev
-    INSFORGE_API_KEY: string       // backend API key — only in the Worker, NEVER in the client
+    // Data plane (own DB: control + cache + history + tags).
+    // Set DB_* for Supabase; the INSFORGE_* pair stays during the rollback window.
+    // See src/lib/backend.ts — DB_* wins when both are present.
+    DB_API_URL?: string            // Supabase project URL, e.g. https://<ref>.supabase.co
+    DB_API_KEY?: string            // Supabase secret key — only in the Worker, NEVER in the client
+    INSFORGE_API_URL?: string      // legacy base without trailing slash
+    INSFORGE_API_KEY?: string      // legacy backend API key
+
+    // Cut-over maintenance switch: "true" → 503 everywhere except /admin/health
+    // and the cron no-ops. See src/index.ts.
+    MAINTENANCE_MODE?: string
 
     // Auth for internal endpoints (admin / email hook)
     ADMIN_SECRET: string

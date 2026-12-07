@@ -63,6 +63,23 @@ app.use(
 // ?pretty=1 → pretty-printed JSON (handy in dev/Postman)
 app.use('*', prettyJSON({ space: 2 }))
 
+// ─── Maintenance mode (cut-over) ──────────────────────────────────────────────
+// Toggled with the MAINTENANCE_MODE var. While it is on, every route answers 503
+// except health, so no writes land while the final dump is taken; the cron tick
+// exits early for the same reason. Flip the var back (redeploy) to resume.
+const ALWAYS_AVAILABLE = new Set(['/admin/health', '/admin/'])
+
+function maintenanceEnabled(env: CloudflareBindings): boolean {
+  const value = env.MAINTENANCE_MODE?.trim().toLowerCase()
+  return value === 'true' || value === '1' || value === 'yes'
+}
+
+app.use('*', async (c, next) => {
+  if (!maintenanceEnabled(c.env) || ALWAYS_AVAILABLE.has(c.req.path)) return next()
+  c.header('Retry-After', '300')
+  return Res.err(c, 'MAINTENANCE', 'Service is under maintenance. Try again shortly.', 503)
+})
+
 // ─── Routes ───────────────────────────────────────────────────────────────────
 
 /**
@@ -125,6 +142,10 @@ export default {
   // 50-subrequest limit — see the triggers comment in wrangler.jsonc for why list-walk and
   // open-refresh can't share an invocation.
   async scheduled(event: { cron: string }, env: CloudflareBindings, ctx: { waitUntil(p: Promise<unknown>): void }) {
+    if (maintenanceEnabled(env)) {
+      console.log(`[cron] maintenance mode on — skipping ${event.cron}`)
+      return
+    }
     const svc = new IngestService(env)
     // IMPORTANT: lazy dispatch — the previous Record<key, Promise> pattern eagerly started ALL
     // four jobs when building the object literal, so every cron invocation ran all 4 concurrently
