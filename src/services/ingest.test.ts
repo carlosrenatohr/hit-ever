@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { resolveProviderOrg, toPackageRow, nextDeepWalkOffset, DEEP_WALK_STEP, DEEP_WALK_MAX_OFFSET } from './ingest.js'
+import { IngestService, resolveProviderOrg, toPackageRow, nextDeepWalkOffset, DEEP_WALK_STEP, DEEP_WALK_MAX_OFFSET } from './ingest.js'
 import type { ListRow, DetailData } from '../lib/cargotrack.js'
+import type { Provider } from '../types/tracking.js'
 
 const BASE_URL = 'https://everest.cargotrack.net'
 const PROVIDER_ID = 'test-provider'
@@ -178,5 +179,104 @@ describe('nextDeepWalkOffset (rotating anti-overflow walk)', () => {
 
   it('wraps back to the first step at the cap', () => {
     expect(nextDeepWalkOffset(DEEP_WALK_MAX_OFFSET)).toBe(DEEP_WALK_STEP)
+  })
+})
+
+describe('ingestOneDetailed (refresh failure reasons)', () => {
+  const GC: Provider = {
+    id: 'gc-id',
+    code: 'global_connection',
+    name: 'Global Connection',
+    baseUrl: 'https://gc.cargotrack.net',
+    casilleroFilter: '1538',
+    active: true,
+  }
+  const GC_LINKS = [
+    { providerId: 'gc-id', agencySlug: 'hit', casilleroFilter: null, isScrapable: true },
+  ]
+
+  function makeSvc(opts: {
+    providers?: Provider[]
+    links?: typeof GC_LINKS
+    scrapable?: boolean
+    detail?: DetailData
+    detailError?: Error
+  } = {}) {
+    const svc = new IngestService({ DB_API_URL: 'https://x.test', DB_API_KEY: 'k' } as never)
+    const persisted: string[] = []
+    ;(svc as any).db = {
+      getActiveProviders: async () => opts.providers ?? [GC],
+      getProviderAgencies: async () => opts.links ?? GC_LINKS,
+      isAgencyScrapable: async () => opts.scrapable ?? true,
+      upsertPackage: async () => 'pkg-id',
+      upsertEvents: async () => {},
+      upsertProviderNotes: async () => {},
+    }
+    ;(svc as any).persist = async (_providerId: string, org: string, _baseUrl: string, almacenId: string) => {
+      persisted.push(`${org}:${almacenId}`)
+    }
+    ;(svc as any).fetchDetailFor = async () => {
+      if (opts.detailError) throw opts.detailError
+      return opts.detail ?? makeDetail({ almacenId: '340864', consigneeId: '1538' })
+    }
+    return { svc, persisted }
+  }
+
+  it('persists and reports success for a matching casillero', async () => {
+    const { svc, persisted } = makeSvc()
+    const out = await svc.ingestOneDetailed('global_connection', '340864')
+    expect(out).toEqual({ ok: true, provider: 'global_connection' })
+    expect(persisted).toEqual(['hit:340864'])
+  })
+
+  it('reports detail_not_found when the detail page has no identifying fields', async () => {
+    const { svc } = makeSvc({ detail: makeDetail({ almacenId: undefined, consigneeId: undefined, trackingNumber: undefined, events: [] }) })
+    const out = await svc.ingestOneDetailed('global_connection', '340864')
+    expect(out).toEqual({ ok: false, attempts: [{ provider: 'global_connection', ok: false, reason: 'detail_not_found' }] })
+  })
+
+  it('reports casillero_mismatch when the detail belongs to another mailbox', async () => {
+    const { svc } = makeSvc({ detail: makeDetail({ almacenId: '340864', consigneeId: '9999' }) })
+    const out = await svc.ingestOneDetailed('global_connection', '340864')
+    expect(out).toEqual({ ok: false, attempts: [{ provider: 'global_connection', ok: false, reason: 'casillero_mismatch' }] })
+  })
+
+  it('reports no_agency_routing when no junction link resolves the agency', async () => {
+    const { svc } = makeSvc({ links: [] })
+    const out = await svc.ingestOneDetailed('global_connection', '340864')
+    expect(out).toEqual({ ok: false, attempts: [{ provider: 'global_connection', ok: false, reason: 'no_agency_routing' }] })
+  })
+
+  it('reports agency_not_scrapable when the resolved agency is manual-only', async () => {
+    const { svc } = makeSvc({ scrapable: false })
+    const out = await svc.ingestOneDetailed('global_connection', '340864')
+    expect(out).toEqual({ ok: false, attempts: [{ provider: 'global_connection', ok: false, reason: 'agency_not_scrapable' }] })
+  })
+
+  it('reports provider_error when the provider fetch throws', async () => {
+    const { svc } = makeSvc({ detailError: new Error('login backing off') })
+    const out = await svc.ingestOneDetailed('global_connection', '340864')
+    expect(out).toEqual({ ok: false, attempts: [{ provider: 'global_connection', ok: false, reason: 'provider_error' }] })
+  })
+
+  it('reports no_provider when the requested provider is not active', async () => {
+    const { svc } = makeSvc({ providers: [] })
+    const out = await svc.ingestOneDetailed('everest', '340864')
+    expect(out).toEqual({ ok: false, attempts: [{ provider: 'everest', ok: false, reason: 'no_provider' }] })
+  })
+
+  it('keeps the boolean wrapper contract (true on success, false on rejection)', async () => {
+    const ok = makeSvc()
+    expect(await ok.svc.ingestOne('global_connection', '340864')).toBe(true)
+    const bad = makeSvc({ detail: makeDetail({ almacenId: '340864', consigneeId: '0000' }) })
+    expect(await bad.svc.ingestOne('global_connection', '340864')).toBe(false)
+  })
+
+  it('tries every active provider and aggregates attempts', async () => {
+    const EV: Provider = { ...GC, id: 'ev-id', code: 'everest', casilleroFilter: '37458' }
+    const { svc } = makeSvc({ providers: [EV, GC] })
+    // Same detail (consignee 1538) mismatches Everest's 37458 filter, then matches GC.
+    const out = await svc.ingestOneAnyProviderDetailed('340864')
+    expect(out).toEqual({ ok: true, provider: 'global_connection' })
   })
 })

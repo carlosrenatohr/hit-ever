@@ -1,18 +1,27 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import worker from '../index.js'
+import type { IngestOutcome } from '../services/ingest.js'
 
 // Replace the real ingest chain (Cargotrack + InsForge) with a stub: the route
 // tests below exercise auth, role gate, cooldown and the envelope, not scraping.
+let ingestOutcome: IngestOutcome = { ok: true, provider: 'everest' }
+
 vi.mock('../services/ingest.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../services/ingest.js')>()
   return {
     ...actual,
     IngestService: class {
       async ingestOne(_provider: string, _guia: string): Promise<boolean> {
-        return true
+        return ingestOutcome.ok
       }
       async ingestOneAnyProvider(_guia: string): Promise<string | null> {
-        return 'everest'
+        return ingestOutcome.ok ? ingestOutcome.provider : null
+      }
+      async ingestOneDetailed(_provider: string, _guia: string): Promise<IngestOutcome> {
+        return ingestOutcome
+      }
+      async ingestOneAnyProviderDetailed(_guia: string): Promise<IngestOutcome> {
+        return ingestOutcome
       }
     },
   }
@@ -28,12 +37,13 @@ const ENV = {
 }
 
 let role: string
-let incrResult = 1
+let cooldownHeld: boolean
 let fetchMock: ReturnType<typeof vi.fn>
 
 beforeEach(() => {
   role = 'admin'
-  incrResult = 1
+  ingestOutcome = { ok: true, provider: 'everest' }
+  cooldownHeld = false
   fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input)
     if (url.includes('/api/auth/sessions/current')) {
@@ -45,10 +55,13 @@ beforeEach(() => {
         { status: 200 },
       )
     }
-    if (url.includes('/incr/')) {
-      return new Response(JSON.stringify({ result: incrResult }), { status: 200 })
+    if (url.includes('/set/')) {
+      if (cooldownHeld) return new Response(JSON.stringify({ result: null }), { status: 200 })
+      cooldownHeld = true
+      return new Response(JSON.stringify({ result: 'OK' }), { status: 200 })
     }
-    if (url.includes('/expire/')) {
+    if (url.includes('/del/')) {
+      cooldownHeld = false
       return new Response(JSON.stringify({ result: 1 }), { status: 200 })
     }
     if (url.includes('/ttl/')) {
@@ -106,7 +119,7 @@ describe('POST /staff/packages/:guia/refresh', () => {
   it('returns 429 with Retry-After while a guia is on cooldown', async () => {
     const first = await post('/staff/packages/123456/refresh', 'token')
     expect(first.status).toBe(200)
-    incrResult = 2
+    cooldownHeld = true
     const second = await post('/staff/packages/123456/refresh', 'token')
     expect(second.status).toBe(429)
     expect(second.headers.get('Retry-After')).toBe('250')
@@ -116,5 +129,34 @@ describe('POST /staff/packages/:guia/refresh', () => {
     }
     expect(body.error.code).toBe('RATE_LIMITED')
     expect(body.error.details.retryAfterSeconds).toBe(250)
+  })
+
+  it('returns 404 with reasons and releases the cooldown on a rejection', async () => {
+    ingestOutcome = { ok: false, attempts: [{ provider: 'global_connection', ok: false, reason: 'casillero_mismatch' }] }
+    const res = await post('/staff/packages/340864/refresh', 'token')
+    expect(res.status).toBe(404)
+    const body = (await res.json()) as {
+      ok: boolean
+      error: { code: string; details: { reasons: { provider: string; reason: string }[] } }
+    }
+    expect(body.error.code).toBe('NOT_FOUND')
+    expect(body.error.details.reasons).toEqual([{ provider: 'global_connection', reason: 'casillero_mismatch' }])
+    // Deterministic rejection must not burn the 5-minute window.
+    expect(cooldownHeld).toBe(false)
+    const retry = await post('/staff/packages/340864/refresh', 'token')
+    expect(retry.status).toBe(404)
+  })
+
+  it('returns 502 and leaves a short backoff when every provider errors', async () => {
+    ingestOutcome = { ok: false, attempts: [{ provider: 'global_connection', ok: false, reason: 'provider_error' }] }
+    const res = await post('/staff/packages/340864/refresh', 'token')
+    expect(res.status).toBe(502)
+    const body = (await res.json()) as { error: { code: string; details: { reasons: unknown[] } } }
+    expect(body.error.code).toBe('PROVIDER_UNAVAILABLE')
+    expect(body.error.details.reasons).toHaveLength(1)
+    // Short backoff re-acquired with EX 30 (not the full 300s).
+    const setUrls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/set/'))
+    expect(setUrls.at(-1)).toContain('/EX/30')
+    expect(cooldownHeld).toBe(true)
   })
 })

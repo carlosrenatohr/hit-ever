@@ -70,8 +70,9 @@ export interface CooldownResult {
 
 /**
  * Per-resource cooldown (e.g. one re-scrape per guia every N minutes).
- * Same Upstash REST mechanics as RateLimiter (incr + expire), keyed per
- * identifier so the first call of the window resets the TTL. Fails open (allows)
+ * Uses an atomic SET NX EX on Upstash REST (keyed per identifier) so concurrent
+ * requests cannot both acquire the slot. Callers may `release` the slot on a
+ * failed attempt or replace it with a short backoff window. Fails open (allows)
  * if the backend errors, so a Redis hiccup never blocks a manual refresh.
  */
 export class Cooldown {
@@ -81,42 +82,47 @@ export class Cooldown {
     private readonly windowSec = 300, // 5 minutes
   ) {}
 
-  async check(identifier: string): Promise<CooldownResult> {
+  /**
+   * Atomically acquires the cooldown slot. Returns `allowed: true` when this call
+   * created the key (or Redis failed open); otherwise returns the remaining TTL.
+   */
+  async acquire(identifier: string, windowSec = this.windowSec): Promise<CooldownResult> {
     const key = `cd:${identifier}`
     try {
-      const count = await this.incr(key)
-      if (count === 1) await this.expire(key, this.windowSec)
-      if (count <= 1) return { allowed: true, retryAfterSeconds: 0 }
-      return { allowed: false, retryAfterSeconds: await this.remaining(key) }
+      const res = await fetch(`${this.url}/set/${encodeURIComponent(key)}/1/NX/EX/${windowSec}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${this.token}` },
+      })
+      if (!res.ok) throw new Error(`set → ${res.status}`)
+      const { result } = (await res.json()) as { result: string | null }
+      if (result === 'OK') return { allowed: true, retryAfterSeconds: 0 }
+      return { allowed: false, retryAfterSeconds: await this.remaining(key, windowSec) }
     } catch (e) {
       console.error('[cooldown] backend error, fail-open:', (e as Error).message)
       return { allowed: true, retryAfterSeconds: 0 }
     }
   }
 
-  private async incr(key: string): Promise<number> {
-    const res = await fetch(`${this.url}/incr/${encodeURIComponent(key)}`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${this.token}` },
-    })
-    if (!res.ok) throw new Error(`incr → ${res.status}`)
-    const { result } = (await res.json()) as { result: number }
-    return result
+  /** Releases the cooldown slot (e.g. the refresh failed, so retries are allowed). */
+  async release(identifier: string): Promise<void> {
+    const key = `cd:${identifier}`
+    try {
+      const res = await fetch(`${this.url}/del/${encodeURIComponent(key)}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${this.token}` },
+      })
+      if (!res.ok) throw new Error(`del → ${res.status}`)
+    } catch (e) {
+      console.error('[cooldown] release error, fail-open:', (e as Error).message)
+    }
   }
 
-  private async expire(key: string, seconds: number): Promise<void> {
-    await fetch(`${this.url}/expire/${encodeURIComponent(key)}/${seconds}`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${this.token}` },
-    })
-  }
-
-  private async remaining(key: string): Promise<number> {
+  private async remaining(key: string, fallback: number): Promise<number> {
     const res = await fetch(`${this.url}/ttl/${encodeURIComponent(key)}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${this.token}` },
     })
-    if (!res.ok) return this.windowSec
+    if (!res.ok) return fallback
     const { result } = (await res.json()) as { result: number }
     return Math.max(0, result)
   }

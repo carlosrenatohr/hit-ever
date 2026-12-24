@@ -460,10 +460,19 @@ curl -s -X POST \
   "ok": false,
   "error": {
     "code": "NOT_FOUND",
-    "message": "Could not refresh 999999 (not found or ownership filter rejected it)."
+    "message": "Could not refresh 999999: not found in the provider or rejected by the ownership filter.",
+    "details": {
+      "reasons": [{ "provider": "global_connection", "reason": "detail_not_found" }]
+    }
   }
 }
 ```
+
+`details.reasons` trae un intento por proveedor activo (`detail_not_found`,
+`casillero_mismatch`, `no_agency_routing`, `agency_not_scrapable`). Si **todos** los
+intentos fallaron por error de proveedor/sesión (`provider_error` o `no_provider`), el
+endpoint responde `502 PROVIDER_UNAVAILABLE` con el mismo `details.reasons` en vez de
+disfrazarlo de 404.
 
 **Qué prueba:** que una guía puntual se re-scrapea (login → detalle → upsert) sin tocar
 el resto de la DB. Útil para rellenar campos que el código nuevo extrae del detalle
@@ -510,9 +519,12 @@ usuario (`Authorization: Bearer <access_token>`), nunca con el secret del Worker
 
 - **Auth:** el Worker delega la verificación del JWT a InsForge (`/api/auth/sessions/current`)
   y resuelve el rol del caller desde `app_users`. Solo `admin` puede re-scrapear.
-- **Cooldown por guía (5 min):** Upstash. Mientras dure, responde `429 RATE_LIMITED` con
-  `details.retryAfterSeconds` + header `Retry-After`. Protege la sesión única de
-  Cargotrack del martilleo del botón (la UI se deshabilita sola, pero el server manda).
+- **Cooldown por guía (5 min):** Upstash con `SET NX EX` atómico. Mientras dure, responde
+  `429 RATE_LIMITED` con `details.retryAfterSeconds` + header `Retry-After`. Protege la
+  sesión única de Cargotrack del martilleo del botón (la UI se deshabilita sola, pero el
+  server manda). **Un intento fallido no quema los 5 min:** los rechazos de datos/ownership
+  liberan el cooldown al instante, y los errores de proveedor/sesión dejan solo 30 s de
+  backoff.
 - **No requiere CORS nuevo:** el Worker ya permite `hit-panel.pages.dev` + previews.
 
 ```
@@ -539,7 +551,9 @@ Authorization: Bearer <panel-access-token>
 }
 ```
 
-**No-admin → 403**, token inválido/expirado → `401`, guía inexistente → `404`.
+**No-admin → 403**, token inválido/expirado → `401`, guía inexistente o rechazada por
+casillero/agencia → `404 NOT_FOUND` con `details.reasons`, proveedor/sesión caídos →
+`502 PROVIDER_UNAVAILABLE` con `details.reasons`.
 
 ## 1.5 Herramientas internas (B6): status / tags / notes por guía
 

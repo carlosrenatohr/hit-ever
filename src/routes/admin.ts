@@ -3,6 +3,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { getRepository } from '../lib/repository.js'
 import { assessIngestionFreshness } from '../lib/health.js'
+import { refreshOutcomeResponse } from '../lib/refresh-result.js'
 import { Res } from '../lib/response.js'
 import { intParam, timingSafeEqual } from '../lib/security.js'
 import { IngestService } from '../services/ingest.js'
@@ -155,9 +156,10 @@ admin.post('/packages/:guia/refresh', async (c) => {
   const provider = c.req.query('provider')
   try {
     const svc = new IngestService(c.env)
-    const found = provider ? (await svc.ingestOne(provider, guia)) && provider : await svc.ingestOneAnyProvider(guia)
-    if (!found) return Res.err(c, 'NOT_FOUND', `Could not refresh ${guia} (not found or ownership filter rejected it).`, 404)
-    return Res.ok(c, { guia, provider: found })
+    const outcome = provider
+      ? await svc.ingestOneDetailed(provider, guia)
+      : await svc.ingestOneAnyProviderDetailed(guia)
+    return refreshOutcomeResponse(c, guia, outcome)
   } catch (error) {
     console.error('package refresh failed', error)
     return Res.err(c, 'REFRESH_FAILED', 'Refresh failed.', 500)
