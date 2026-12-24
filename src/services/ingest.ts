@@ -290,6 +290,24 @@ export function resolveProviderOrg(links: ProviderAgencyLink[], casillero: strin
   return defaults.length === 1 ? defaults[0].agencySlug : null
 }
 
+export type IngestFailureReason =
+  | 'no_provider'
+  | 'provider_error'
+  | 'detail_not_found'
+  | 'casillero_mismatch'
+  | 'no_agency_routing'
+  | 'agency_not_scrapable'
+
+export interface IngestAttempt {
+  provider: string
+  ok: boolean
+  reason?: IngestFailureReason
+}
+
+export type IngestOutcome =
+  | { ok: true; provider: string }
+  | { ok: false; attempts: IngestAttempt[] }
+
 export class IngestService {
   private db: TrackingRepository
   /** provider_id → junction links, loaded once per invocation. */
@@ -297,6 +315,77 @@ export class IngestService {
 
   constructor(private env: CloudflareBindings) {
     this.db = getRepository(env)
+  }
+
+  // ── Single-package refresh diagnostics ────────────────────────────────────
+  // `ingestOne` / `ingestOneAnyProvider` keep their original boolean/string
+  // contract for cron/email callers. The detailed variants explain WHY a
+  // refresh failed so the panel/API can distinguish "not found / wrong mailbox"
+  // from a provider or session failure.
+  private async fetchDetailFor(p: Provider, almacenId: string): Promise<DetailData> {
+    const client = this.clientFor(p)
+    if (!client) throw new Error(`no credentials/session for provider ${p.code}`)
+    return parseDetail(await client.fetchDetail(almacenId))
+  }
+
+  private async ingestOneOutcome(
+    providerCode: string,
+    almacenId: string,
+    preloadedProvider?: Provider,
+  ): Promise<IngestOutcome> {
+    const p = preloadedProvider ?? (await this.db.getActiveProviders()).find((x) => x.code === providerCode)
+    if (!p) {
+      console.warn(`[ingest] ${providerCode}/${almacenId} rejected: no_provider`)
+      return { ok: false, attempts: [{ provider: providerCode, ok: false, reason: 'no_provider' }] }
+    }
+    const fail = (reason: IngestFailureReason): IngestOutcome => {
+      console.warn(`[ingest] ${p.code}/${almacenId} rejected: ${reason}`)
+      return { ok: false, attempts: [{ provider: p.code, ok: false, reason }] }
+    }
+
+    try {
+      const detail = await this.fetchDetailFor(p, almacenId)
+      // A detail page that carries none of the identifying fields was not found (or the
+      // session landed on a login/error page instead of the package).
+      if (!detail.almacenId && !detail.trackingNumber && !detail.consigneeId && detail.events.length === 0) {
+        return fail('detail_not_found')
+      }
+      // Ownership filter: if the provider filters by mailbox (casillero), require a match.
+      if (p.casilleroFilter && detail.consigneeId !== p.casilleroFilter) return fail('casillero_mismatch')
+
+      const organizationId = await this.orgForPackage(p.id, detail.consigneeId ?? null)
+      if (!organizationId) return fail('no_agency_routing')
+      // Manual-only agency (is_scrapable = false): no sync for it, ever.
+      if (!(await this.canScrape(organizationId))) return fail('agency_not_scrapable')
+
+      await this.persist(p.id, organizationId, p.baseUrl, almacenId, undefined, detail)
+      return { ok: true, provider: p.code }
+    } catch (e) {
+      console.error(`[ingest] ${p.code}/${almacenId} failed:`, (e as Error).message)
+      return { ok: false, attempts: [{ provider: p.code, ok: false, reason: 'provider_error' }] }
+    }
+  }
+
+  /** Detailed single-provider refresh: success provider or the failure reason. */
+  async ingestOneDetailed(
+    providerCode: string,
+    almacenId: string,
+    preloadedProvider?: Provider,
+  ): Promise<IngestOutcome> {
+    return this.ingestOneOutcome(providerCode, almacenId, preloadedProvider)
+  }
+
+  /** Detailed multi-provider refresh: tries every active provider and returns all attempts. */
+  async ingestOneAnyProviderDetailed(almacenId: string): Promise<IngestOutcome> {
+    const providers = await this.db.getActiveProviders()
+    if (providers.length === 0) return { ok: false, attempts: [] }
+    const attempts: IngestAttempt[] = []
+    for (const p of providers) {
+      const outcome = await this.ingestOneOutcome(p.code, almacenId, p)
+      if (outcome.ok) return outcome
+      attempts.push(...outcome.attempts)
+    }
+    return { ok: false, attempts }
   }
 
   /**
@@ -467,28 +556,8 @@ export class IngestService {
 
   /** Ingests ONE package by warehouse number (used by the email trigger). */
   async ingestOne(providerCode: string, almacenId: string, preloadedProvider?: Provider): Promise<boolean> {
-    const p = preloadedProvider ?? (await this.db.getActiveProviders()).find((x) => x.code === providerCode)
-    if (!p) return false
-    const client = this.clientFor(p)
-    if (!client) return false
-
-    const detail = parseDetail(await client.fetchDetail(almacenId))
-    // Ownership filter: if the provider filters by mailbox (casillero), require a match.
-    if (p.casilleroFilter && detail.consigneeId !== p.casilleroFilter) return false
-
-    const organizationId = await this.orgForPackage(p.id, detail.consigneeId ?? null)
-    if (!organizationId) {
-      console.error(`[ingest] ${p.code}/${almacenId}: no agency routing (provider_agencies) — skipping`)
-      return false
-    }
-    // Manual-only agency (is_scrapable = false): no sync for it, ever.
-    if (!(await this.canScrape(organizationId))) {
-      console.error(`[ingest] ${p.code}/${almacenId}: agency ${organizationId} is not scrapable — skipping`)
-      return false
-    }
-
-    await this.persist(p.id, organizationId, p.baseUrl, almacenId, undefined, detail)
-    return true
+    const outcome = await this.ingestOneOutcome(providerCode, almacenId, preloadedProvider)
+    return outcome.ok
   }
 
   /**
@@ -572,15 +641,8 @@ export class IngestService {
 
   /** Tries to ingest a warehouse number into each active provider (email trigger without a provider). */
   async ingestOneAnyProvider(almacenId: string): Promise<string | null> {
-    const providers = await this.db.getActiveProviders()
-    for (const p of providers) {
-      try {
-        if (await this.ingestOne(p.code, almacenId)) return p.code
-      } catch (e) {
-        console.error(`[ingest] ${p.code}/${almacenId} failed:`, (e as Error).message)
-      }
-    }
-    return null
+    const outcome = await this.ingestOneAnyProviderDetailed(almacenId)
+    return outcome.ok ? outcome.provider : null
   }
 
   async ingestAll(maxPages = 1, windowDays = INGEST_WINDOW_DAYS): Promise<Record<string, number>> {
